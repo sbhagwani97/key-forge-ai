@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>KeyForge - Model Registry</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="css/app.css">
+    <style>
+        .toggle-switch {
+            position: relative;
+            display: inline-block;
+            width: 44px;
+            height: 24px;
+        }
+        .toggle-switch input { opacity: 0; width: 0; height: 0; }
+        .slider {
+            position: absolute;
+            cursor: pointer;
+            top: 0; left: 0; right: 0; bottom: 0;
+            background-color: var(--bg-tertiary);
+            transition: .3s;
+            border-radius: 34px;
+            border: 1px solid var(--border-color);
+        }
+        .slider:before {
+            position: absolute;
+            content: "";
+            height: 18px; width: 18px;
+            left: 2px; bottom: 2px;
+            background-color: var(--text-muted);
+            transition: .3s;
+            border-radius: 50%;
+        }
+        input:checked + .slider { background-color: var(--accent-primary); border-color: var(--accent-primary); }
+        input:checked + .slider:before { transform: translateX(20px); background-color: white; }
+        input:disabled + .slider { opacity: 0.5; cursor: not-allowed; }
+    </style>
+</head>
+<body>
+    <script type="module" src="js/api.js"></script>
+    <script type="module" src="js/components.js"></script>
+
+    <script type="module">
+        import { api } from './js/api.js';
+        import { Components } from './js/components.js';
+
+        async function toggleModel(modelId, enabled, toggleEl) {
+            toggleEl.disabled = true;
+            try {
+                await api.patch(`/models/${modelId}`, { is_enabled: enabled });
+                // Update row opacity
+                const row = toggleEl.closest('tr');
+                if (row) row.style.opacity = enabled ? '1' : '0.6';
+            } catch (e) {
+                alert(e.message || 'Failed to update model');
+                // Revert toggle on failure
+                toggleEl.checked = !enabled;
+            } finally {
+                toggleEl.disabled = false;
+            }
+        }
+
+        async function loadModels() {
+            try {
+                const models = await api.get('/models');
+                const contentArea = Components.initShell('models');
+
+                contentArea.innerHTML = `
+                    <div class="page-header">
+                        <div>
+                            <h1 class="text-2xl">Model Registry</h1>
+                            <p class="text-secondary mt-2">Manage which models are available for gateway routing and configure their pricing.</p>
+                        </div>
+                        <button id="addModelBtn" class="btn btn-primary">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 8px;"><line x1="12" y1="5" x2="12" y2="19"></line><line x1="5" y1="12" x2="19" y2="12"></line></svg>
+                            Add Model
+                        </button>
+                    </div>
+
+                    <!-- Add Model Modal -->
+                    <div id="addModelModal" class="modal-overlay">
+                        <div class="modal-content">
+                            <div class="modal-header">
+                                <h2 class="modal-title">Add New Model</h2>
+                                <button class="modal-close">&times;</button>
+                            </div>
+                            <div class="modal-body">
+                                <form id="addModelForm">
+                                    <div class="form-group">
+                                        <label for="id">Model ID (Upstream ID) <span class="text-danger">*</span></label>
+                                        <input type="text" id="id" name="id" placeholder="e.g., gemini-1.5-flash-002" required>
+                                    </div>
+                                    <div class="form-group">
+                                        <label for="display_name">Display Name <span class="text-danger">*</span></label>
+                                        <input type="text" id="display_name" name="display_name" placeholder="e.g., Gemini 1.5 Flash" required>
+                                    </div>
+                                    <div class="flex gap-4">
+                                        <div class="form-group flex-1">
+                                            <label for="provider">Provider <span class="text-danger">*</span></label>
+                                            <select id="provider" name="provider" required>
+                                                <option value="openai">OpenAI</option>
+                                                <option value="anthropic">Anthropic</option>
+                                                <option value="gemini">Google Gemini</option>
+                                                <option value="together">Together AI</option>
+                                                <option value="groq">Groq</option>
+                                                <option value="mistral">Mistral</option>
+                                                <option value="cohere">Cohere</option>
+                                            </select>
+                                        </div>
+                                    </div>
+                                    <div class="flex gap-4">
+                                        <div class="form-group flex-1">
+                                            <label for="cost_per_1k_prompt_tokens">Prompt Cost ($/1K)</label>
+                                            <input type="number" step="0.000001" id="cost_per_1k_prompt_tokens" name="cost_per_1k_prompt_tokens" value="0.0">
+                                        </div>
+                                        <div class="form-group flex-1">
+                                            <label for="cost_per_1k_completion_tokens">Completion Cost ($/1K)</label>
+                                            <input type="number" step="0.000001" id="cost_per_1k_completion_tokens" name="cost_per_1k_completion_tokens" value="0.0">
+                                        </div>
+                                    </div>
+                                    <div class="modal-footer px-0 pb-0">
+                                        <button type="button" class="btn btn-secondary modal-cancel">Cancel</button>
+                                        <button type="submit" class="btn btn-primary">Create Model</button>
+                                    </div>
+                                </form>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="card table-container p-0">
+                        <table class="w-full">
+                            <thead>
+                                <tr>
+                                    <th>Model Name</th>
+                                    <th>Provider</th>
+                                    <th>Prompt Cost (1K tokens)</th>
+                                    <th>Completion Cost (1K tokens)</th>
+                                    <th>Enabled</th>
+                                </tr>
+                            </thead>
+                            <tbody id="modelsTableBody"></tbody>
+                        </table>
+                    </div>
+                `;
+
+                const tbody = document.getElementById('modelsTableBody');
+
+                // Modal logic initialization (MUST be before any returns)
+                const modal = document.getElementById('addModelModal');
+                const addBtn = document.getElementById('addModelBtn');
+                const form = document.getElementById('addModelForm');
+                const closeBtn = modal.querySelector('.modal-close');
+                const cancelBtn = modal.querySelector('.modal-cancel');
+
+                const closeModal = () => {
+                    modal.classList.remove('active');
+                    form.reset();
+                };
+
+                if (addBtn) addBtn.onclick = () => {
+                    modal.classList.add('active');
+                };
+
+                if (closeBtn) closeBtn.onclick = closeModal;
+                if (cancelBtn) cancelBtn.onclick = closeModal;
+                window.onclick = (e) => { if (e.target === modal) closeModal(); };
+
+                form.onsubmit = async (e) => {
+                    e.preventDefault();
+                    const formData = new FormData(form);
+                    const data = Object.fromEntries(formData.entries());
+                    
+                    data.cost_per_1k_prompt_tokens = parseFloat(data.cost_per_1k_prompt_tokens) || 0;
+                    data.cost_per_1k_completion_tokens = parseFloat(data.cost_per_1k_completion_tokens) || 0;
+
+                    try {
+                        const submitBtn = form.querySelector('button[type="submit"]');
+                        submitBtn.disabled = true;
+                        submitBtn.textContent = 'Creating...';
+
+                        await api.post('/models', data);
+                        closeModal();
+                        loadModels();
+                    } catch (err) {
+                        alert(err.message || 'Failed to create model');
+                    } finally {
+                        const submitBtn = form.querySelector('button[type="submit"]');
+                        submitBtn.disabled = false;
+                        submitBtn.textContent = 'Create Model';
+                    }
+                };
+
+                if (models.length === 0) {
+                    tbody.innerHTML = `<tr><td colspan="5" class="text-center py-8 text-secondary">No models configured. Click "Add Model" to register your first model.</td></tr>`;
+                    return;
+                }
+
+                tbody.innerHTML = models.map(m => `
+                    <tr style="${m.is_enabled ? '' : 'opacity: 0.6;'}" data-model-id="${m.id}">
+                        <td class="font-medium mono text-sm">${m.display_name}</td>
+                        <td style="text-transform: capitalize;" class="text-sm">${m.provider}</td>
+                        <td class="text-sm">$${parseFloat(m.cost_per_1k_prompt_tokens).toFixed(4)}</td>
+                        <td class="text-sm">$${parseFloat(m.cost_per_1k_completion_tokens).toFixed(4)}</td>
+                        <td>
+                            <label class="toggle-switch">
+                                <input type="checkbox" data-model-id="${m.id}" ${m.is_enabled ? 'checked' : ''}>
+                                <span class="slider"></span>
+                            </label>
+                        </td>
+                    </tr>
+                `).join('');
+
+                // Wire toggles via event delegation
+                tbody.addEventListener('change', async (e) => {
+                    const toggle = e.target.closest('input[type="checkbox"][data-model-id]');
+                    if (!toggle) return;
+                    await toggleModel(toggle.dataset.modelId, toggle.checked, toggle);
+                });
+
+            } catch (error) {
+                console.error('Models load error:', error);
+                if (error.status === 401) window.location.assign('index.html');
+            }
+        }
+
+        loadModels();
+    </script>
+</body>
+</html>

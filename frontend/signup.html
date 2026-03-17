@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>KeyForge - First Run Setup</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+    <div class="auth-wrapper">
+        <div class="auth-card" style="max-width: 500px;">
+            <div class="auth-logo">
+                <div class="auth-logo-icon">
+                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"></path>
+                    </svg>
+                </div>
+                KeyForge
+            </div>
+            
+            <div class="text-center mb-6">
+                <h1 class="text-lg font-bold mb-2">First Run Setup</h1>
+                <p class="text-secondary text-sm">Create the initial superadmin account.</p>
+            </div>
+
+            <form id="signupForm" method="post" action="#" onsubmit="return false;">
+                <div class="form-group flex gap-4" style="flex-direction: row; margin-bottom: 0;">
+                    <div style="flex: 1;" class="form-group">
+                        <label for="full_name">Full Name (Optional)</label>
+                        <input type="text" id="full_name" name="full_name" placeholder="John Doe">
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label for="email">Admin Email Address <span class="text-danger">*</span></label>
+                    <input type="email" id="email" name="email" placeholder="admin@acme.com" required autocomplete="email">
+                </div>
+                
+                <div class="form-group">
+                    <label for="password">Admin Password <span class="text-danger">*</span></label>
+                    <input type="password" id="password" name="password" placeholder="Min 8 characters" required minlength="8" autocomplete="new-password">
+                </div>
+                
+                <div class="form-group">
+                    <label for="company_name">Company / Instance Name <span class="text-danger">*</span></label>
+                    <input type="text" id="company_name" name="company_name" placeholder="Acme Corp" required minlength="2">
+                    <div class="text-xs text-secondary mt-2">Display name for your KeyForge instance.</div>
+                </div>
+                
+                <button type="submit" class="btn btn-primary" style="width: 100%; margin-top: 1rem;">
+                    Complete Setup
+                </button>
+            </form>
+
+            <div id="signupError" class="mt-4 text-center text-danger text-sm" style="display: none;">
+                Error during setup.
+            </div>
+
+            <div class="mt-8 text-center text-sm text-secondary">
+                <p>Already have an account? <a href="index.html" class="text-primary font-medium hover-underline">Sign In</a></p>
+            </div>
+        </div>
+    </div>
+
+    <!-- Load mock API & Auth scripts -->
+    <script type="module" src="js/api.js"></script>
+    <script type="module" src="js/auth.js"></script>
+    
+    <script type="module">
+        import { api } from './js/api.js';
+
+        // Removed bootCheck redirect - allow direct access to signup page
+        // Users can manually navigate if needed
+        
+        const form = document.getElementById('signupForm');
+        form.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const btn = form.querySelector('button');
+            const errorDiv = document.getElementById('signupError');
+            
+            btn.textContent = 'Setting up...';
+            btn.disabled = true;
+            errorDiv.style.display = 'none';
+            
+            try {
+                const formData = new FormData(form);
+                const data = Object.fromEntries(formData.entries());
+                
+                const res = await api.post('/auth/signup', data);
+                if (res.access_token) {
+                    localStorage.setItem('kf_token', res.access_token);
+                    localStorage.setItem('kf_user', JSON.stringify(res.user));
+                    localStorage.setItem('kf_instance_name', data.company_name);
+                    
+                    // Delay slightly to simulate load
+                    setTimeout(() => {
+                        window.location.assign('dashboard.html');
+                    }, 500);
+                }
+            } catch (error) {
+                errorDiv.textContent = error.message || 'Setup failed';
+                errorDiv.style.display = 'block';
+                btn.textContent = 'Complete Setup';
+                btn.disabled = false;
+            }
+        });
+    </script>
+</body>
+</html>

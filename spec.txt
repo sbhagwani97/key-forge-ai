@@ -1,0 +1,1453 @@
+KeyForge
+LLM Gateway — Complete Technical Specification
+FastAPI Backend · Plain HTML/CSS/JS Frontend
+Stack
+Backend: Python 3.11 · FastAPI · SQLAlchemy · PostgreSQL
+Frontend: Plain HTML · Vanilla CSS · Vanilla JS (no frameworks)
+Auth: JWT (admin UI) · Bearer virtual keys (gateway)
+1. Product Overview
+KeyForge is a self-hosted LLM API gateway. It lets you store real provider API keys in one encrypted vault, issue virtual keys to users or clients, and route all LLM requests through a single OpenAI-compatible endpoint. Every outgoing request is logged for usage tracking, cost estimation, and audit.
+Core value proposition
+Any client using an OpenAI SDK changes only base_url and api_key. No other code changes required. KeyForge handles auth, routing, observability, and key lifecycle for all downstream LLM providers.
+1.1 Two Operating Modes
+Org mode
+ — For internal company use. Create teams, add members, issue virtual keys scoped to teams. One KeyForge instance serves your whole organization.
+Agency mode
+ — For companies managing LLM access on behalf of external clients. Each client gets an isolated namespace with their own virtual keys, model allowlist, and usage view. Your clients never see each other's data.
+1.2 Key Capabilities Summary
+Store and encrypt real provider API keys (OpenAI, Anthropic, Gemini, Groq, Mistral, Cohere, etc.)
+Auto-discover latest models from each provider via their /models endpoints
+Issue virtual keys (sk-kf-...) with model restrictions, rate limits, spend caps, and tags
+Proxy all requests to the correct provider in OpenAI-compatible format
+Log every request: key, model, provider, tokens, latency, status, tags
+Dashboard: per-key usage charts, spend estimates, searchable logs
+Org mode: teams and member management
+Agency mode: client namespaces with isolated keys and usage
+2. System Architecture
+2.1 Repository Structure
+keyforge/
+├── backend/
+│   ├── main.py                  # FastAPI app entry point
+│   ├── config.py                # Settings (env vars, Pydantic BaseSettings)
+│   ├── database.py              # SQLAlchemy engine + session factory
+│   ├── models/                  # SQLAlchemy ORM models
+│   │   ├── user.py
+│   │   ├── team.py
+│   │   ├── client_account.py    # Agency mode client
+│   │   ├── provider_key.py
+│   │   ├── model_entry.py
+│   │   ├── virtual_key.py
+│   │   └── request_log.py
+│   ├── schemas/                 # Pydantic DTOs (request/response)
+│   │   └── *.py
+│   ├── routers/                 # FastAPI route handlers
+│   │   ├── auth.py
+│   │   ├── users.py
+│   │   ├── teams.py
+│   │   ├── clients.py
+│   │   ├── provider_keys.py
+│   │   ├── models.py
+│   │   ├── virtual_keys.py
+│   │   ├── gateway.py           # The proxy endpoint
+│   │   └── observability.py
+│   ├── services/                # Business logic
+│   │   ├── encryption.py
+│   │   ├── gateway_proxy.py
+│   │   ├── model_sync.py
+│   │   └── cost_estimator.py
+│   ├── middleware/
+│   │   ├── virtual_key_auth.py
+│   │   └── request_logger.py
+│   ├── migrations/              # Alembic
+│   └── requirements.txt
+├── frontend/
+│   ├── index.html               # Login
+│   ├── dashboard.html
+│   ├── keys.html                # Virtual key management
+│   ├── providers.html           # Provider keys + model registry
+│   ├── teams.html               # Org mode
+│   ├── clients.html             # Agency mode
+│   ├── logs.html
+│   ├── css/
+│   │   └── app.css
+│   └── js/
+│       ├── api.js               # Fetch wrapper + auth header injection
+│       ├── auth.js
+│       └── components.js        # Reusable DOM helpers
+├── docker-compose.yml
+└── .env.example
+2.2 Request Flow — Gateway Proxy
+Client sends:  POST /v1/chat/completions
+               Authorization: Bearer sk-kf-<token>
+  1. VirtualKeyAuthMiddleware
+     └─ Hash token → lookup in virtual_keys table
+     └─ Check: active, not expired, not over budget
+     └─ Attach key_id + team_id/client_id to request state
+  2. GatewayProxyRouter
+     └─ Read model from request body
+     └─ Lookup model_entry → get provider + provider_key_id
+     └─ Decrypt real provider API key
+     └─ Rewrite request to provider format
+     └─ Forward via httpx (async)
+  3. RequestLoggerMiddleware (after response)
+     └─ Write request_log row:
+        virtual_key_id, model, provider, prompt_tokens,
+        completion_tokens, latency_ms, status_code, tags
+  4. Return provider response to client (unchanged)
+3. Database Entities (ORM Models)
+All tables use UUID primary keys and include 
+created_at
+ and 
+updated_at
+ timestamps managed by SQLAlchemy events. Soft delete is implemented via an 
+is_deleted
+ flag — no hard deletes on keys or logs.
+3.1 users
+System administrators and team members who log into the KeyForge admin UI.
+Field
+Type
+Required
+Description
+id
+UUID PK
+Yes
+Auto-generated UUID
+email
+VARCHAR(255)
+Yes
+Unique login email
+hashed_password
+TEXT
+Yes
+bcrypt hash — never stored in plain text
+full_name
+VARCHAR(255)
+Yes
+Display name
+role
+ENUM
+Yes
+superadmin | admin | viewer
+is_active
+BOOLEAN
+Yes
+Default true. Deactivated users cannot log in
+last_login_at
+TIMESTAMP
+Yes
+Updated on each successful login
+created_at
+TIMESTAMP
+Yes
+Auto-set on insert
+updated_at
+TIMESTAMP
+Yes
+Auto-updated on change
+Role definitions
+superadmin — full access including system settings and mode configuration.
+admin — manage keys, teams, clients, and providers.
+viewer — read-only access to logs and dashboards.
+3.2 teams (Org mode)
+Groups of users within the organization. Virtual keys can be scoped to a team.
+Field
+Type
+Required
+Description
+id
+UUID PK
+Yes
+Auto-generated UUID
+name
+VARCHAR(255)
+Yes
+Unique team name (e.g. "Engineering")
+description
+TEXT
+Yes
+Optional description
+monthly_budget_usd
+DECIMAL(12,4)
+Yes
+Optional spend cap per calendar month
+is_active
+BOOLEAN
+Yes
+Inactive teams cannot issue new keys
+created_at
+TIMESTAMP
+Yes
+updated_at
+TIMESTAMP
+Yes
+3.3 team_members (join table)
+Field
+Type
+Required
+Description
+id
+UUID PK
+Yes
+team_id
+UUID FK → teams
+Yes
+user_id
+UUID FK → users
+Yes
+role
+ENUM
+Yes
+owner | member
+joined_at
+TIMESTAMP
+Yes
+Auto-set on insert
+3.4 client_accounts (Agency mode)
+External client namespaces. Each client is isolated — their virtual keys, models, and usage are invisible to other clients.
+Field
+Type
+Required
+Description
+id
+UUID PK
+Yes
+name
+VARCHAR(255)
+Yes
+Client organization name
+slug
+VARCHAR(100)
+Yes
+URL-safe unique identifier
+contact_email
+VARCHAR(255)
+Yes
+Primary contact for this client
+monthly_budget_usd
+DECIMAL(12,4)
+Yes
+Spend cap for the client namespace
+allowed_model_ids
+UUID[]
+Yes
+Allowlist of model_entry IDs. Empty = all models allowed
+metadata
+JSONB
+Yes
+Arbitrary key/value tags for the client (billing ref, plan tier, etc.)
+is_active
+BOOLEAN
+Yes
+Suspend a client without deleting
+created_at
+TIMESTAMP
+Yes
+updated_at
+TIMESTAMP
+Yes
+3.5 provider_keys
+Stores real API credentials for upstream LLM providers. The actual key value is AES-256 encrypted at rest using Fernet. Only the gateway proxy service ever decrypts it.
+Field
+Type
+Required
+Description
+id
+UUID PK
+Yes
+provider
+ENUM
+Yes
+openai | anthropic | gemini | groq | mistral | cohere | azure | custom
+alias
+VARCHAR(255)
+Yes
+Human-readable label (e.g. "OpenAI Prod Key")
+encrypted_api_key
+TEXT
+Yes
+Fernet-encrypted provider API key
+api_base_url
+VARCHAR(500)
+Yes
+Override base URL (for Azure, custom providers, or proxies)
+extra_headers
+JSONB
+Yes
+Additional headers required by the provider (e.g. api-version for Azure)
+is_active
+BOOLEAN
+Yes
+Disabled keys are never used for routing
+last_verified_at
+TIMESTAMP
+Yes
+Timestamp of last successful test call
+created_by
+UUID FK → users
+Yes
+created_at
+TIMESTAMP
+Yes
+updated_at
+TIMESTAMP
+Yes
+3.6 model_entries
+The model catalog. Each entry maps a friendly model name to a provider key and tracks pricing for cost estimation.
+Field
+Type
+Required
+Description
+id
+UUID PK
+Yes
+provider_key_id
+UUID FK → provider_keys
+Yes
+Which credentials to use when routing to this model
+provider_model_id
+VARCHAR(255)
+Yes
+Exact model name the provider expects (e.g. "gpt-4o-2024-08-06")
+display_name
+VARCHAR(255)
+Yes
+Name exposed to virtual key holders (e.g. "gpt-4o")
+provider
+ENUM
+Yes
+Denormalized from provider_key for fast lookup
+is_enabled
+BOOLEAN
+Yes
+Only enabled models can be routed to
+cost_per_1k_prompt_tokens
+DECIMAL(10,6)
+Yes
+For spend estimation (USD)
+cost_per_1k_completion_tokens
+DECIMAL(10,6)
+Yes
+For spend estimation (USD)
+context_window
+INTEGER
+Yes
+Max tokens supported (informational)
+supports_streaming
+BOOLEAN
+Yes
+Default true
+supports_functions
+BOOLEAN
+Yes
+Tool/function calling support
+synced_from_provider
+BOOLEAN
+Yes
+True if auto-discovered via model sync job
+last_synced_at
+TIMESTAMP
+Yes
+created_at
+TIMESTAMP
+Yes
+updated_at
+TIMESTAMP
+Yes
+3.7 virtual_keys
+The central entity. A virtual key is what external consumers (teams, users, or client namespaces) use to authenticate to the gateway.
+Field
+Type
+Required
+Description
+id
+UUID PK
+Yes
+key_hash
+VARCHAR(255)
+Yes
+SHA-256 hash of the raw key token. The raw value is shown ONCE on creation, never stored.
+key_prefix
+VARCHAR(20)
+Yes
+First 8 chars of the key for display (e.g. "sk-kf-ab12"). Allows identification without exposing the key.
+alias
+VARCHAR(255)
+Yes
+Human label (e.g. "Marketing Team Prod Key")
+owner_type
+ENUM
+Yes
+team | client | user — determines which FK is populated
+team_id
+UUID FK → teams
+Yes
+Populated when owner_type = team
+client_account_id
+UUID FK → client_accounts
+Yes
+Populated when owner_type = client
+user_id
+UUID FK → users
+Yes
+Populated when owner_type = user
+allowed_model_ids
+UUID[]
+Yes
+Restrict this key to specific models. Empty = all enabled models allowed.
+rate_limit_rpm
+INTEGER
+Yes
+Max requests per minute. Null = unlimited.
+rate_limit_tpm
+INTEGER
+Yes
+Max tokens per minute. Null = unlimited.
+max_budget_usd
+DECIMAL(12,4)
+Yes
+Lifetime spend cap. Null = unlimited.
+spent_usd
+DECIMAL(12,4)
+Yes
+Running total spend. Incremented after each request.
+tags
+JSONB
+Yes
+Static tags attached to all requests made with this key (e.g. {"env": "production", "team": "marketing"})
+expires_at
+TIMESTAMP
+Yes
+Optional expiry. Null = never expires.
+is_active
+BOOLEAN
+Yes
+Revoke without deleting by setting false
+last_used_at
+TIMESTAMP
+Yes
+Updated on each gateway request
+created_by
+UUID FK → users
+Yes
+created_at
+TIMESTAMP
+Yes
+updated_at
+TIMESTAMP
+Yes
+3.8 request_logs
+Immutable append-only log of every request proxied through the gateway. Never update or delete rows — only INSERT.
+Field
+Type
+Required
+Description
+id
+UUID PK
+Yes
+virtual_key_id
+UUID FK → virtual_keys
+Yes
+team_id
+UUID FK → teams
+Yes
+Denormalized for fast team-level queries
+client_account_id
+UUID FK → client_accounts
+Yes
+Denormalized for fast client-level queries
+model_entry_id
+UUID FK → model_entries
+Yes
+Nullable in case model was removed after the request
+provider
+ENUM
+Yes
+Denormalized provider at time of request
+model_requested
+VARCHAR(255)
+Yes
+Exact model string from client request
+model_routed
+VARCHAR(255)
+Yes
+Actual provider model ID used
+prompt_tokens
+INTEGER
+Yes
+From provider response usage object
+completion_tokens
+INTEGER
+Yes
+total_tokens
+INTEGER
+Yes
+estimated_cost_usd
+DECIMAL(12,6)
+Yes
+Calculated from model pricing at time of request
+latency_ms
+INTEGER
+Yes
+Total round-trip time in milliseconds
+status_code
+INTEGER
+Yes
+HTTP status returned to client (200, 429, 500, etc.)
+error_message
+TEXT
+Yes
+Provider error message if status >= 400
+tags
+JSONB
+Yes
+Merged: virtual key static tags + any X-KF-Tags header in the request
+request_ip
+VARCHAR(45)
+Yes
+Caller IP (IPv4 or IPv6)
+created_at
+TIMESTAMP
+Yes
+Request timestamp
+Indexing requirements
+CREATE INDEX ON request_logs (virtual_key_id, created_at DESC);
+CREATE INDEX ON request_logs (team_id, created_at DESC);
+CREATE INDEX ON request_logs (client_account_id, created_at DESC);
+CREATE INDEX ON request_logs (created_at DESC);
+CREATE INDEX ON request_logs USING GIN (tags);
+4. Pydantic DTOs (Schemas)
+All request/response bodies are defined as Pydantic v2 models in 
+backend/schemas/
+. Convention: 
+Create
+ suffix = request body for creation, 
+Update
+ = partial update body, 
+Response
+ = API response shape.
+4.1 Auth Schemas
+# schemas/auth.py
+class LoginRequest(BaseModel):
+    email: EmailStr
+    password: str
+class TokenResponse(BaseModel):
+    access_token: str          # JWT
+    token_type: str = "bearer"
+    expires_in: int            # seconds
+    user: UserResponse
+class TokenPayload(BaseModel):
+    sub: str                   # user_id
+    role: str
+    exp: int
+4.2 User Schemas
+# schemas/user.py
+class UserCreate(BaseModel):
+    email: EmailStr
+    password: str              # min 8 chars, validated
+    full_name: Optional[str]
+    role: Literal["admin", "viewer"] = "viewer"
+class UserUpdate(BaseModel):
+    full_name: Optional[str]
+    role: Optional[Literal["admin", "viewer"]]
+    is_active: Optional[bool]
+class UserResponse(BaseModel):
+    id: UUID
+    email: str
+    full_name: Optional[str]
+    role: str
+    is_active: bool
+    last_login_at: Optional[datetime]
+    created_at: datetime
+    model_config = ConfigDict(from_attributes=True)
+4.3 Virtual Key Schemas
+# schemas/virtual_key.py
+class VirtualKeyCreate(BaseModel):
+    alias: str
+    owner_type: Literal["team", "client", "user"]
+    team_id: Optional[UUID]
+    client_account_id: Optional[UUID]
+    user_id: Optional[UUID]
+    allowed_model_ids: Optional[List[UUID]] = []
+    rate_limit_rpm: Optional[int] = None
+    rate_limit_tpm: Optional[int] = None
+    max_budget_usd: Optional[Decimal] = None
+    tags: Optional[Dict[str, str]] = {}
+    expires_at: Optional[datetime] = None
+class VirtualKeyCreateResponse(BaseModel):
+    # Returned ONCE only — key is never retrievable again
+    raw_key: str               # e.g. "sk-kf-abcdefgh1234..."
+    key_prefix: str
+    key_details: VirtualKeyResponse
+class VirtualKeyResponse(BaseModel):
+    id: UUID
+    key_prefix: str            # "sk-kf-ab12" — never the full key
+    alias: str
+    owner_type: str
+    team_id: Optional[UUID]
+    client_account_id: Optional[UUID]
+    allowed_model_ids: List[UUID]
+    rate_limit_rpm: Optional[int]
+    rate_limit_tpm: Optional[int]
+    max_budget_usd: Optional[Decimal]
+    spent_usd: Decimal
+    tags: Dict[str, str]
+    expires_at: Optional[datetime]
+    is_active: bool
+    last_used_at: Optional[datetime]
+    created_at: datetime
+    model_config = ConfigDict(from_attributes=True)
+4.4 Provider Key Schemas
+# schemas/provider_key.py
+class ProviderKeyCreate(BaseModel):
+    provider: Literal["openai","anthropic","gemini","groq","mistral","cohere","azure","custom"]
+    alias: str
+    api_key: str               # Plain text on create — encrypted before DB write
+    api_base_url: Optional[HttpUrl] = None
+    extra_headers: Optional[Dict[str, str]] = {}
+class ProviderKeyResponse(BaseModel):
+    id: UUID
+    provider: str
+    alias: str
+    api_base_url: Optional[str]
+    is_active: bool
+    last_verified_at: Optional[datetime]
+    created_at: datetime
+    # api_key is NEVER returned in any response
+    model_config = ConfigDict(from_attributes=True)
+4.5 Model Entry Schemas
+# schemas/model_entry.py
+class ModelEntryCreate(BaseModel):
+    provider_key_id: UUID
+    provider_model_id: str     # Exact ID as provider expects it
+    display_name: str          # What clients will use
+    cost_per_1k_prompt_tokens: Optional[Decimal] = None
+    cost_per_1k_completion_tokens: Optional[Decimal] = None
+    context_window: Optional[int] = None
+    supports_streaming: bool = True
+    supports_functions: bool = False
+class ModelSyncRequest(BaseModel):
+    provider_key_id: UUID      # Sync models for this specific provider key
+class ModelSyncResult(BaseModel):
+    discovered: int            # Total found from provider
+    added: int                 # New entries created
+    already_present: int       # Already in catalog
+    models: List[ModelEntryResponse]
+class ModelEntryResponse(BaseModel):
+    id: UUID
+    provider_key_id: UUID
+    provider_model_id: str
+    display_name: str
+    provider: str
+    is_enabled: bool
+    cost_per_1k_prompt_tokens: Optional[Decimal]
+    cost_per_1k_completion_tokens: Optional[Decimal]
+    context_window: Optional[int]
+    supports_streaming: bool
+    supports_functions: bool
+    synced_from_provider: bool
+    last_synced_at: Optional[datetime]
+    created_at: datetime
+    model_config = ConfigDict(from_attributes=True)
+4.6 Request Log Schemas
+# schemas/request_log.py
+class RequestLogResponse(BaseModel):
+    id: UUID
+    virtual_key_id: UUID
+    key_prefix: str            # Joined from virtual_keys for display
+    team_id: Optional[UUID]
+    client_account_id: Optional[UUID]
+    provider: str
+    model_requested: str
+    prompt_tokens: Optional[int]
+    completion_tokens: Optional[int]
+    total_tokens: Optional[int]
+    estimated_cost_usd: Optional[Decimal]
+    latency_ms: int
+    status_code: int
+    error_message: Optional[str]
+    tags: Dict[str, Any]
+    created_at: datetime
+    model_config = ConfigDict(from_attributes=True)
+class LogQueryParams(BaseModel):
+    # Used as query params on GET /logs
+    virtual_key_id: Optional[UUID] = None
+    team_id: Optional[UUID] = None
+    client_account_id: Optional[UUID] = None
+    provider: Optional[str] = None
+    model: Optional[str] = None
+    status: Optional[Literal["success", "error"]] = None
+    tag_key: Optional[str] = None
+    tag_value: Optional[str] = None
+    from_date: Optional[datetime] = None
+    to_date: Optional[datetime] = None
+    page: int = 1
+    page_size: int = Field(50, le=200)
+class UsageSummary(BaseModel):
+    total_requests: int
+    successful_requests: int
+    failed_requests: int
+    total_tokens: int
+    estimated_cost_usd: Decimal
+    period_start: datetime
+    period_end: datetime
+5. API Endpoints
+All admin API routes are prefixed with 
+/api/v1
+. The gateway proxy endpoint is at 
+/v1
+ (OpenAI-compatible root). Authentication uses JWT Bearer tokens for the admin API and virtual key Bearer tokens for the gateway.
+5.1 Auth
+Method
+Path
+Auth
+Description
+POST
+/api/v1/auth/login
+None
+Email/password login. Returns JWT + user info.
+POST
+/api/v1/auth/logout
+JWT
+Invalidate current token (adds to blocklist).
+GET
+/api/v1/auth/me
+JWT
+Return current authenticated user profile.
+POST
+/api/v1/auth/change-password
+JWT
+Change own password.
+5.2 Users (superadmin only for create/delete)
+Method
+Path
+Auth
+Description
+GET
+/api/v1/users
+JWT admin
+List all users with pagination.
+POST
+/api/v1/users
+JWT superadmin
+Create a new admin or viewer user.
+GET
+/api/v1/users/{user_id}
+JWT admin
+Get user by ID.
+PATCH
+/api/v1/users/{user_id}
+JWT superadmin
+Update role or active status.
+DELETE
+/api/v1/users/{user_id}
+JWT superadmin
+Soft delete (sets is_active = false).
+5.3 Teams (Org mode)
+Method
+Path
+Auth
+Description
+GET
+/api/v1/teams
+JWT
+List teams. Viewers see only their teams.
+POST
+/api/v1/teams
+JWT admin
+Create a team.
+GET
+/api/v1/teams/{team_id}
+JWT
+Get team detail + members.
+PATCH
+/api/v1/teams/{team_id}
+JWT admin
+Update name, description, or budget.
+DELETE
+/api/v1/teams/{team_id}
+JWT admin
+Deactivate team. Revokes all its virtual keys.
+POST
+/api/v1/teams/{team_id}/members
+JWT admin
+Add a user to the team.
+DELETE
+/api/v1/teams/{team_id}/members/{user_id}
+JWT admin
+Remove user from team.
+5.4 Client Accounts (Agency mode)
+Method
+Path
+Auth
+Description
+GET
+/api/v1/clients
+JWT
+List all client namespaces.
+POST
+/api/v1/clients
+JWT admin
+Create a client namespace.
+GET
+/api/v1/clients/{client_id}
+JWT
+Get client detail + allowed models + usage summary.
+PATCH
+/api/v1/clients/{client_id}
+JWT admin
+Update name, budget, allowed models, metadata.
+DELETE
+/api/v1/clients/{client_id}
+JWT admin
+Deactivate client. Revokes all its virtual keys.
+5.5 Provider Keys
+Method
+Path
+Auth
+Description
+GET
+/api/v1/provider-keys
+JWT admin
+List all provider keys (api_key never returned).
+POST
+/api/v1/provider-keys
+JWT admin
+Add a new provider key (encrypts before storage).
+GET
+/api/v1/provider-keys/{id}
+JWT admin
+Get metadata. api_key never exposed.
+PATCH
+/api/v1/provider-keys/{id}
+JWT admin
+Update alias, base URL, or active status.
+DELETE
+/api/v1/provider-keys/{id}
+JWT admin
+Soft delete. Disables all models using this key.
+POST
+/api/v1/provider-keys/{id}/verify
+JWT admin
+Test the key with a minimal call to the provider.
+5.6 Model Registry
+Method
+Path
+Auth
+Description
+GET
+/api/v1/models
+JWT
+List all model entries. Supports filter by provider and enabled status.
+POST
+/api/v1/models
+JWT admin
+Manually add a model entry.
+GET
+/api/v1/models/{id}
+JWT
+Get model detail.
+PATCH
+/api/v1/models/{id}
+JWT admin
+Toggle is_enabled, update pricing, display name.
+DELETE
+/api/v1/models/{id}
+JWT admin
+Remove from catalog.
+POST
+/api/v1/models/sync
+JWT admin
+Trigger model discovery for a given provider_key_id. Returns ModelSyncResult.
+5.7 Virtual Keys
+Method
+Path
+Auth
+Description
+GET
+/api/v1/virtual-keys
+JWT
+List virtual keys. Viewers see only keys they own.
+POST
+/api/v1/virtual-keys
+JWT admin
+Create a virtual key. Returns raw_key ONCE in response.
+GET
+/api/v1/virtual-keys/{id}
+JWT
+Get key metadata (never the raw token).
+PATCH
+/api/v1/virtual-keys/{id}
+JWT admin
+Update alias, budget, rate limits, tags, expiry.
+POST
+/api/v1/virtual-keys/{id}/revoke
+JWT admin
+Immediately revoke key (sets is_active = false).
+GET
+/api/v1/virtual-keys/{id}/usage
+JWT
+Usage summary for this specific key.
+5.8 Observability
+Method
+Path
+Auth
+Description
+GET
+/api/v1/logs
+JWT
+Paginated log list. Supports all LogQueryParams filters.
+GET
+/api/v1/logs/{log_id}
+JWT
+Single log entry detail.
+GET
+/api/v1/dashboard/summary
+JWT
+Top-level stats: total requests, spend, active keys. Supports ?period=7d|30d|90d.
+GET
+/api/v1/dashboard/usage-over-time
+JWT
+Time-series data: requests + tokens + spend grouped by day. For chart rendering.
+GET
+/api/v1/dashboard/top-models
+JWT
+Top N models by request count and spend.
+GET
+/api/v1/dashboard/top-keys
+JWT
+Top N virtual keys by usage.
+5.9 Gateway Proxy (OpenAI-compatible)
+Authentication on gateway routes
+These routes authenticate using virtual keys (sk-kf-...) via Authorization: Bearer, NOT the admin JWT. They are handled by VirtualKeyAuthMiddleware before reaching the router.
+Method
+Path
+Auth
+Description
+POST
+/v1/chat/completions
+Virtual key
+Main LLM completion endpoint. Proxied to resolved provider.
+POST
+/v1/completions
+Virtual key
+Legacy completions (for providers that support it).
+POST
+/v1/embeddings
+Virtual key
+Embeddings endpoint (if model supports it).
+GET
+/v1/models
+Virtual key
+Returns list of models available to this key. OpenAI-compatible format.
+6. Authentication & Security
+6.1 Admin UI Authentication — JWT
+Login issues a signed JWT with 8-hour expiry. The frontend stores the token in 
+localStorage
+ and injects it as 
+Authorization: Bearer <token>
+ on every admin API fetch.
+# JWT payload
+{
+  "sub": "<user_id>",
+  "role": "admin",
+  "exp": <unix_timestamp>,
+  "iat": <unix_timestamp>
+}
+# Signing: HS256 with JWT_SECRET from environment variable
+# Library: python-jose or PyJWT
+A simple in-memory token blocklist (or Redis-backed for multi-process) stores revoked token JTIs for the duration of their remaining TTL. This handles logout without needing refresh tokens in v1.
+6.2 Gateway Authentication — Virtual Keys
+Virtual keys are random 32-byte tokens formatted as 
+sk-kf-<base58_64chars>
+. The raw key is shown exactly once on creation. KeyForge stores only the SHA-256 hash.
+# Key generation (Python)
+import secrets, hashlib
+def generate_virtual_key():
+    raw = secrets.token_urlsafe(48)  # 64 URL-safe chars
+    key = f"sk-kf-{raw}"
+    key_hash = hashlib.sha256(key.encode()).hexdigest()
+    key_prefix = key[:12]  # "sk-kf-" + first 6 chars
+    return key, key_hash, key_prefix
+# On each gateway request:
+incoming_hash = hashlib.sha256(bearer_token.encode()).hexdigest()
+key_record = db.query(VirtualKey).filter(
+    VirtualKey.key_hash == incoming_hash,
+    VirtualKey.is_active == True
+).first()
+6.3 Provider Key Encryption
+Real provider API keys are AES-256 encrypted using Fernet (from the 
+cryptography
+ library) before any DB write. The encryption key is stored only as an environment variable, never in the database.
+# services/encryption.py
+from cryptography.fernet import Fernet
+from config import settings
+fernet = Fernet(settings.ENCRYPTION_KEY)  # From env: base64-encoded 32-byte key
+def encrypt(plain: str) -> str:
+    return fernet.encrypt(plain.encode()).decode()
+def decrypt(cipher: str) -> str:
+    return fernet.decrypt(cipher.encode()).decode()
+# ENCRYPTION_KEY generation (run once):
+# python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
+Critical security rule
+The decrypt() function is called ONLY inside gateway_proxy.py immediately before forwarding a request. It is never called in admin API routes. The decrypted value is never logged, cached, or serialized to any response object.
+6.4 Rate Limiting
+Rate limiting is enforced per virtual key using a sliding window counter backed by an in-memory TTL dict (or Redis in production). Two limits exist independently: RPM (requests per minute) and TPM (tokens per minute).
+# middleware/virtual_key_auth.py — rate limit check
+async def check_rate_limit(key_id: str, key_record):
+    if key_record.rate_limit_rpm:
+        count = await rpm_counter.increment(f"rpm:{key_id}")
+        if count > key_record.rate_limit_rpm:
+            raise HTTPException(429, "Rate limit exceeded (RPM)")
+    # TPM is checked post-response when tokens are known
+    # and blocks the NEXT request if the window is exceeded
+6.5 CORS & Security Headers
+# main.py — CORS setup
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.ALLOWED_ORIGINS,  # From env, default ["http://localhost:8080"]
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    allow_headers=["Authorization", "Content-Type", "X-KF-Tags"],
+)
+# Security headers (add via middleware or nginx):
+# X-Content-Type-Options: nosniff
+# X-Frame-Options: DENY
+# Content-Security-Policy: default-src 'self'
+# Strict-Transport-Security: max-age=31536000
+6.6 Environment Variables
+# .env.example
+# Core
+DATABASE_URL=postgresql+asyncpg://keyforge:password@localhost:5432/keyforge
+JWT_SECRET=<generate: openssl rand -hex 32>
+ENCRYPTION_KEY=<generate: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())">
+# Instance config
+KEYFORGE_MODE=org            # "org" or "agency"
+KEYFORGE_INSTANCE_NAME=MyCompany LLM Gateway
+ALLOWED_ORIGINS=http://localhost:8080,https://yourdomain.com
+# Optional
+JWT_EXPIRY_HOURS=8
+LOG_LEVEL=INFO
+REDIS_URL=redis://localhost:6379  # Optional — falls back to in-memory rate limit
+7. Backend Services
+7.1 GatewayProxyService
+Core service that handles the actual LLM request forwarding. Located at 
+services/gateway_proxy.py
+.
+class GatewayProxyService:
+    async def forward_chat_completion(self,
+        request_body: dict,
+        virtual_key: VirtualKey,
+        db: AsyncSession
+    ) -> StreamingResponse | JSONResponse:
+        # 1. Resolve model
+        display_name = request_body.get("model")
+        model_entry = await self._resolve_model(display_name, virtual_key, db)
+        # 2. Decrypt provider key
+        real_api_key = decrypt(model_entry.provider_key.encrypted_api_key)
+        # 3. Build provider request
+        provider_url, headers, body = self._build_provider_request(
+            model_entry, real_api_key, request_body
+        )
+        # 4. Forward via httpx
+        start = time.monotonic()
+        async with httpx.AsyncClient(timeout=120) as client:
+            if request_body.get("stream"):
+                return await self._stream_response(client, provider_url, headers, body)
+            else:
+                response = await client.post(provider_url, headers=headers, json=body)
+        # 5. Log (non-blocking)
+        latency = int((time.monotonic() - start) * 1000)
+        asyncio.create_task(self._log_request(
+            virtual_key, model_entry, response, latency, request_body, db
+        ))
+        return JSONResponse(response.json(), status_code=response.status_code)
+7.2 ModelSyncService
+Fetches the latest available models from each provider and upserts them into 
+model_entries
+. Located at 
+services/model_sync.py
+.
+PROVIDER_MODELS_ENDPOINTS = {
+    "openai":    "https://api.openai.com/v1/models",
+    "anthropic": None,   # No /models endpoint — use hardcoded list
+    "groq":      "https://api.groq.com/openai/v1/models",
+    "mistral":   "https://api.mistral.ai/v1/models",
+    # gemini, cohere — handled via their SDK lists
+}
+async def sync_models_for_key(provider_key_id: UUID, db: AsyncSession):
+    provider_key = await db.get(ProviderKey, provider_key_id)
+    real_key = decrypt(provider_key.encrypted_api_key)
+    endpoint = PROVIDER_MODELS_ENDPOINTS.get(provider_key.provider)
+    if not endpoint:
+        return _get_hardcoded_models(provider_key.provider)
+    async with httpx.AsyncClient() as client:
+        resp = await client.get(
+            endpoint,
+            headers={"Authorization": f"Bearer {real_key}"}
+        )
+    provider_models = resp.json().get("data", [])
+    added = 0
+    for pm in provider_models:
+        existing = await _find_existing(pm["id"], provider_key_id, db)
+        if not existing:
+            db.add(ModelEntry(
+                provider_key_id=provider_key_id,
+                provider_model_id=pm["id"],
+                display_name=pm["id"],
+                provider=provider_key.provider,
+                is_enabled=False,   # Admin must explicitly enable
+                synced_from_provider=True,
+                last_synced_at=datetime.utcnow()
+            ))
+            added += 1
+    await db.commit()
+    return ModelSyncResult(discovered=len(provider_models), added=added, ...)
+Sync behavior
+Newly discovered models are added with is_enabled=False. The admin must explicitly enable them in the UI before they can be used. This prevents surprise availability of new/beta models.
+7.3 CostEstimatorService
+# services/cost_estimator.py
+def estimate_cost(
+    model_entry: ModelEntry,
+    prompt_tokens: int,
+    completion_tokens: int
+) -> Decimal | None:
+    if not model_entry.cost_per_1k_prompt_tokens:
+        return None
+    prompt_cost = (prompt_tokens / 1000) * model_entry.cost_per_1k_prompt_tokens
+    completion_cost = (completion_tokens / 1000) * model_entry.cost_per_1k_completion_tokens
+    return prompt_cost + completion_cost
+# After each successful request, update virtual_key.spent_usd atomically:
+# UPDATE virtual_keys SET spent_usd = spent_usd + :cost WHERE id = :key_id
+7.4 EncryptionService
+Wraps Fernet symmetric encryption. Initialized once at startup with the key from env. See section 6.3 for implementation.
+7.5 RequestLogService
+# services/request_logger.py
+async def log_request(
+    virtual_key: VirtualKey,
+    model_entry: ModelEntry,
+    provider_response: httpx.Response,
+    latency_ms: int,
+    request_body: dict,
+    request_tags: dict,      # From X-KF-Tags header
+    db: AsyncSession
+):
+    usage = provider_response.json().get("usage", {})
+    cost = estimate_cost(model_entry, usage.get("prompt_tokens",0), ...)
+    log = RequestLog(
+        virtual_key_id=virtual_key.id,
+        team_id=virtual_key.team_id,
+        client_account_id=virtual_key.client_account_id,
+        model_entry_id=model_entry.id,
+        provider=model_entry.provider,
+        model_requested=request_body["model"],
+        model_routed=model_entry.provider_model_id,
+        prompt_tokens=usage.get("prompt_tokens"),
+        completion_tokens=usage.get("completion_tokens"),
+        total_tokens=usage.get("total_tokens"),
+        estimated_cost_usd=cost,
+        latency_ms=latency_ms,
+        status_code=provider_response.status_code,
+        tags={**virtual_key.tags, **request_tags},  # merge static + dynamic
+    )
+    db.add(log)
+    await db.commit()
+8. Frontend — Plain HTML/CSS/JS
+8.1 Design Principles
+Zero frameworks — pure HTML, CSS variables, and vanilla fetch()
+Single CSS file (app.css) with CSS variables for theming
+Single api.js module handles all fetch calls, injects auth headers, and handles 401 redirect
+Each page is a standalone HTML file — no client-side routing
+Minimal dependencies: only Chart.js (CDN) for dashboard charts
+8.2 Page Inventory
+index.html          → Login form
+dashboard.html      → Usage summary cards + time-series chart + top models/keys
+keys.html           → Virtual key list, create modal, revoke, view usage per key
+providers.html      → Provider key list, add provider, trigger model sync
+models.html         → Model catalog, enable/disable toggle, pricing editor
+teams.html          → Team list + member management (Org mode only)
+clients.html        → Client namespace list + detail (Agency mode only)
+logs.html           → Searchable/filterable log table with pagination
+settings.html       → Instance name, mode display, user management
+8.3 api.js — Fetch Wrapper
+// js/api.js
+const BASE = "/api/v1";
+async function apiFetch(path, options = {}) {
+    const token = localStorage.getItem("kf_token");
+    const headers = {
+        "Content-Type": "application/json",
+        ...(token ? { "Authorization": `Bearer ${token}` } : {}),
+        ...(options.headers || {})
+    };
+    const res = await fetch(`${BASE}${path}`, { ...options, headers });
+    if (res.status === 401) {
+        localStorage.removeItem("kf_token");
+        window.location.href = "/index.html";
+        return;
+    }
+    if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.detail || `HTTP ${res.status}`);
+    }
+    return res.json();
+}
+export const api = {
+    get: (path) => apiFetch(path),
+    post: (path, body) => apiFetch(path, { method: "POST", body: JSON.stringify(body) }),
+    patch: (path, body) => apiFetch(path, { method: "PATCH", body: JSON.stringify(body) }),
+    del: (path) => apiFetch(path, { method: "DELETE" }),
+};
+8.4 Virtual Key Creation Flow (UI)
+User clicks "Create Key" → modal opens
+Form: alias, owner (team/client dropdown), model restrictions (multi-select), spend cap, rate limits, tags, expiry
+On submit: POST /api/v1/virtual-keys
+Response contains raw_key — display in a highlighted, copyable, one-time modal: "This key will never be shown again. Copy it now."
+After dismissal, key list refreshes showing key_prefix and metadata only
+8.5 Dashboard Charts
+Use Chart.js (loaded from CDN). Data comes from 
+/api/v1/dashboard/usage-over-time
+ (line chart: requests + tokens by day) and 
+/api/v1/dashboard/top-models
+ (bar chart). Charts respect the selected period filter (7d, 30d, 90d).
+9. Deployment
+9.1 docker-compose.yml
+version: "3.9"
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: keyforge
+      POSTGRES_PASSWORD: ${DB_PASSWORD}
+      POSTGRES_DB: keyforge
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+  backend:
+    build: ./backend
+    env_file: .env
+    depends_on: [db]
+    ports:
+      - "8000:8000"
+    command: uvicorn main:app --host 0.0.0.0 --port 8000
+  frontend:
+    image: nginx:alpine
+    volumes:
+      - ./frontend:/usr/share/nginx/html:ro
+    ports:
+      - "8080:80"
+volumes:
+  pgdata:
+9.2 Python Dependencies (requirements.txt)
+fastapi>=0.111
+uvicorn[standard]>=0.29
+sqlalchemy[asyncio]>=2.0
+asyncpg>=0.29
+alembic>=1.13
+pydantic[email]>=2.6
+pydantic-settings>=2.2
+python-jose[cryptography]>=3.3
+passlib[bcrypt]>=1.7
+cryptography>=42.0
+httpx>=0.27
+python-multipart>=0.0.9
+9.3 First-Run Setup
+Generate ENCRYPTION_KEY and JWT_SECRET, populate .env
+Run: docker compose up -d db
+Run: alembic upgrade head (applies all migrations)
+Run: docker compose up -d (starts all services)
+Seed superadmin: POST /api/v1/auth/setup (one-time endpoint, disabled after first use)
+Log in at http://localhost:8080
+Add first provider key → trigger model sync → enable desired models → issue first virtual key
+10. Implementation Phases
+For vibe coding
+Build in this order. Each phase is independently testable. Do not skip phases — later phases assume the DB schema and service interfaces of earlier ones.
+Phase 1 — Foundation (Week 1)
+FastAPI app skeleton with config, database setup, Alembic migrations
+All ORM models created and migrated
+User model + bcrypt password hashing
+JWT auth: /auth/login, /auth/me, JWT dependency
+Encryption service for provider keys
+Basic index.html login page + api.js
+Phase 2 — Provider & Model Management (Week 2)
+ProviderKey CRUD endpoints + encryption on write
+ModelEntry CRUD endpoints
+ModelSyncService: fetch from provider /models, upsert with is_enabled=False
+providers.html + models.html frontend pages
+Phase 3 — Virtual Key Issuance (Week 3)
+VirtualKey CRUD: generate, hash, store prefix, show raw once
+VirtualKeyAuthMiddleware wired to all /v1/* routes
+GatewayProxyService: resolve model → decrypt key → httpx forward → return response
+Rate limit checks (RPM)
+keys.html frontend page with create modal and one-time key display
+Phase 4 — Observability (Week 4)
+RequestLogService: insert log after every proxy request
+CostEstimatorService: calculate and store estimated_cost_usd
+Spend tracking: increment virtual_key.spent_usd atomically
+Observability API endpoints (logs, dashboard summary, time-series, top-N)
+dashboard.html with Chart.js charts
+logs.html with filter UI and paginated table
+Phase 5 — Org & Agency Modes (Week 5)
+Teams CRUD + team_members join table (Org mode)
+ClientAccounts CRUD with namespace isolation (Agency mode)
+Mode flag from KEYFORGE_MODE env var — conditionally show teams.html or clients.html in nav
+teams.html and clients.html frontend pages
+Phase 6 — Polish & Hardening (Week 6)
+Streaming support in GatewayProxyService (httpx streaming + SSE passthrough)
+JWT blocklist for logout
+Budget enforcement: block requests if spent_usd >= max_budget_usd
+User management UI (settings.html)
+Docker Compose packaging + .env.example + README
+Alembic migration for all schema changes
+11. Signup & First-Run Setup
+KeyForge uses a 
+self-setup
+ flow. There is no pre-seeded admin account. The very first person to sign up via the UI becomes the 
+superadmin
+ automatically. After that, the signup endpoint is permanently disabled — all subsequent users must be invited by the superadmin through the admin UI.
+11.1 instance_config Table
+A single-row settings table created during migration. It tracks whether initial setup has been completed and stores instance-level configuration set during signup.
+Field
+Type
+Required
+Description
+id
+UUID PK
+Yes
+Single row — always the same fixed UUID
+company_name
+VARCHAR(255)
+Yes
+Set during first signup. Displayed in the admin UI header.
+mode
+ENUM
+Yes
+org | agency — chosen during signup or overridden by KEYFORGE_MODE env var
+setup_completed
+BOOLEAN
+Yes
+False until first signup completes. Flips to true permanently after the superadmin is created.
+created_at
+TIMESTAMP
+Yes
+updated_at
+TIMESTAMP
+Yes
+Single-row enforcement
+Insert the instance_config row in the initial Alembic migration with setup_completed = false. The application never inserts a second row — it only reads and updates this one row. Use a CHECK constraint or application-level guard to prevent duplicates.
+11.2 Signup DTOs
+# schemas/auth.py — additions
+class SignupRequest(BaseModel):
+    email: EmailStr
+    password: str = Field(min_length=8)
+    full_name: Optional[str] = None
+    company_name: str = Field(min_length=2, max_length=255)
+    # company_name is editable on the form.
+    # The frontend pre-fills it by extracting the domain from the email
+    # e.g. john@acme.com → "Acme" (capitalize, strip TLD, strip common prefixes)
+class SignupResponse(BaseModel):
+    user: UserResponse
+    access_token: str      # Logged in immediately — no separate login step
+    token_type: str = "bearer"
+    expires_in: int
+class SetupStatusResponse(BaseModel):
+    setup_completed: bool  # Frontend reads this to decide: show login or signup
+11.3 Signup Endpoints
+Method
+Path
+Auth
+Description
+GET
+/api/v1/auth/setup-status
+None
+Returns { setup_completed: bool }. Always public. Frontend checks this on every page load.
+POST
+/api/v1/auth/signup
+None
+Create first superadmin. Returns 403 if setup_completed is already true.
+11.4 Signup Service Logic
+# routers/auth.py
+async def signup(body: SignupRequest, db: AsyncSession):
+    config = await db.get(InstanceConfig, FIXED_CONFIG_ID)
+    # Guard: only allowed before setup is complete
+    if config.setup_completed:
+        raise HTTPException(403, "Instance already set up. Contact your admin.")
+    # Check no users exist (belt-and-suspenders)
+    user_count = await db.scalar(select(func.count()).select_from(User))
+    if user_count > 0:
+        raise HTTPException(403, "Instance already has users.")
+    # Create superadmin
+    user = User(
+        email=body.email,
+        hashed_password=bcrypt.hash(body.password),
+        full_name=body.full_name,
+        role="superadmin",
+        is_active=True,
+    )
+    db.add(user)
+    # Persist instance config
+    config.company_name = body.company_name
+    config.setup_completed = True
+    # mode: use KEYFORGE_MODE env var if set, else default to "org"
+    config.mode = settings.KEYFORGE_MODE or "org"
+    await db.commit()
+    await db.refresh(user)
+    # Issue JWT immediately — no separate login step
+    token = create_jwt(user)
+    return SignupResponse(user=user, access_token=token, ...)
+11.5 Company Name Pre-fill (Frontend)
+On the signup form, as the user types their email, JavaScript extracts and suggests a company name from the domain in real time. The field remains fully editable.
+// js/auth.js — company name extraction
+function extractCompanyName(email) {
+    const domain = email.split("@")[1];
+    if (!domain) return "";
+    // Strip TLD and common subdomains
+    const parts = domain.split(".");
+    const ignore = ["mail", "email", "my", "get", "app", "go"];
+    const name = parts.find(p => p.length > 2 && !ignore.includes(p)) || parts[0];
+    // Capitalize first letter
+    return name.charAt(0).toUpperCase() + name.slice(1);
+}
+document.getElementById("email").addEventListener("input", (e) => {
+    const suggested = extractCompanyName(e.target.value);
+    const companyField = document.getElementById("company_name");
+    // Only pre-fill if the user has not manually edited the field
+    if (!companyField.dataset.userEdited) {
+        companyField.value = suggested;
+    }
+});
+document.getElementById("company_name").addEventListener("input", (e) => {
+    e.target.dataset.userEdited = "true";
+});
+11.6 Frontend Page: signup.html
+A standalone page served at 
+/signup.html
+. It is only reachable when 
+setup_completed = false
+. Once setup is complete, this page redirects to 
+/index.html
+.
+Fields: Full name (optional), Email, Password, Company name (pre-filled, editable)
+On submit: POST /api/v1/auth/signup
+On success: store JWT in localStorage, redirect to dashboard.html
+On 403: show "This instance is already configured. Go to login." with a link
+11.7 index.html Boot Sequence
+Every page load begins with a setup-status check. This ensures users are always routed to the correct page regardless of how they arrive.
+// Runs on DOMContentLoaded for index.html and signup.html
+async function bootCheck() {
+    const { setup_completed } = await fetch("/api/v1/auth/setup-status").then(r => r.json());
+    const onSignupPage = window.location.pathname.includes("signup");
+    if (!setup_completed && !onSignupPage) {
+        window.location.href = "/signup.html";  // First-run: go to signup
+        return;
+    }
+    if (setup_completed && onSignupPage) {
+        window.location.href = "/index.html";   // Already set up: go to login
+        return;
+    }
+    // Also check if already logged in
+    const token = localStorage.getItem("kf_token");
+    if (token && setup_completed) {
+        window.location.href = "/dashboard.html";
+    }
+}
+bootCheck();
+Phase placement
+Implement the signup flow in Phase 1 alongside the JWT auth endpoints. It is foundational — without it there is no way to create the first user and access the rest of the application.

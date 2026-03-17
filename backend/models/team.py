@@ -1,0 +1,15 @@
+from sqlalchemy import String, Boolean, ForeignKey
+from sqlalchemy.orm import Mapped, mapped_column
+import uuid
+from models.base import Base, UUIDMixin, TimestampMixin
+
+
+class Team(Base, UUIDMixin, TimestampMixin):
+    __tablename__ = "teams"
+
+    organization_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("organizations.id"), index=True
+    )
+    name: Mapped[str] = mapped_column(String(255))
+    slug: Mapped[str] = mapped_column(String(100), unique=True, index=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
