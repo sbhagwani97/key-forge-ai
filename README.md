@@ -56,6 +56,3 @@ KeyForge AI is a high-performance LLM gateway and proxy engine designed for reli
 - `frontend/`: Dashboard and management interface.
 - `start.ps1` / `start.sh`: Utility scripts to start both backend and frontend.
 
-## License
-
-MIT
