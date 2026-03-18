@@ -33,7 +33,7 @@ async def add_model(request: ModelCreateRequest, db: AsyncSession = Depends(get_
     await db.refresh(model)
     return model
 
-@router.patch("/{model_id}", response_model=ModelResponse)
+@router.patch("/{model_id:path}", response_model=ModelResponse)
 async def update_model(model_id: str, request: ModelUpdateRequest, db: AsyncSession = Depends(get_db)):
     result = await db.execute(select(LLMModel).filter(LLMModel.id == model_id))
     model = result.scalars().first()

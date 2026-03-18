@@ -6,38 +6,9 @@
     <title>KeyForge - Model Registry</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=DM+Sans:wght@300;400;500;600&family=Fira+Code:wght@400;500&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="css/app.css">
-    <style>
-        .toggle-switch {
-            position: relative;
-            display: inline-block;
-            width: 44px;
-            height: 24px;
-        }
-        .toggle-switch input { opacity: 0; width: 0; height: 0; }
-        .slider {
-            position: absolute;
-            cursor: pointer;
-            top: 0; left: 0; right: 0; bottom: 0;
-            background-color: var(--bg-tertiary);
-            transition: .3s;
-            border-radius: 34px;
-            border: 1px solid var(--border-color);
-        }
-        .slider:before {
-            position: absolute;
-            content: "";
-            height: 18px; width: 18px;
-            left: 2px; bottom: 2px;
-            background-color: var(--text-muted);
-            transition: .3s;
-            border-radius: 50%;
-        }
-        input:checked + .slider { background-color: var(--accent-primary); border-color: var(--accent-primary); }
-        input:checked + .slider:before { transform: translateX(20px); background-color: white; }
-        input:disabled + .slider { opacity: 0.5; cursor: not-allowed; }
-    </style>
+    <!-- toggle-switch styles are now in app.css -->
 </head>
 <body>
     <script type="module" src="js/api.js"></script>
@@ -113,17 +84,50 @@
                                     </div>
                                     <div class="flex gap-4">
                                         <div class="form-group flex-1">
-                                            <label for="cost_per_1k_prompt_tokens">Prompt Cost ($/1K)</label>
-                                            <input type="number" step="0.000001" id="cost_per_1k_prompt_tokens" name="cost_per_1k_prompt_tokens" value="0.0">
+                                            <label for="cost_per_1k_prompt_tokens">Prompt Cost ($/1M tokens)</label>
+                                            <input type="number" step="0.0001" id="cost_per_1k_prompt_tokens" name="cost_per_1k_prompt_tokens" value="0.0">
                                         </div>
                                         <div class="form-group flex-1">
-                                            <label for="cost_per_1k_completion_tokens">Completion Cost ($/1K)</label>
-                                            <input type="number" step="0.000001" id="cost_per_1k_completion_tokens" name="cost_per_1k_completion_tokens" value="0.0">
+                                            <label for="cost_per_1k_completion_tokens">Completion Cost ($/1M tokens)</label>
+                                            <input type="number" step="0.0001" id="cost_per_1k_completion_tokens" name="cost_per_1k_completion_tokens" value="0.0">
                                         </div>
                                     </div>
                                     <div class="modal-footer px-0 pb-0">
                                         <button type="button" class="btn btn-secondary modal-cancel">Cancel</button>
                                         <button type="submit" class="btn btn-primary">Create Model</button>
+                                    </div>
+                                </form>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- Edit Cost Modal -->
+                    <div id="editCostModal" class="modal-overlay">
+                        <div class="modal-content">
+                            <div class="modal-header">
+                                <h2 class="modal-title">Edit Model Costs</h2>
+                                <button class="modal-close" id="editCostModalClose">&times;</button>
+                            </div>
+                            <div class="modal-body">
+                                <form id="editCostForm">
+                                    <input type="hidden" id="editModelId">
+                                    <div class="form-group">
+                                        <label>Model</label>
+                                        <p id="editModelName" class="mono text-sm" style="padding: 8px 0; color: var(--text-primary);"></p>
+                                    </div>
+                                    <div class="flex gap-4">
+                                        <div class="form-group flex-1">
+                                            <label for="editPromptCost">Prompt Cost ($/1M tokens)</label>
+                                            <input type="number" step="0.0001" min="0" id="editPromptCost" name="cost_per_1k_prompt_tokens" required>
+                                        </div>
+                                        <div class="form-group flex-1">
+                                            <label for="editCompletionCost">Completion Cost ($/1M tokens)</label>
+                                            <input type="number" step="0.0001" min="0" id="editCompletionCost" name="cost_per_1k_completion_tokens" required>
+                                        </div>
+                                    </div>
+                                    <div class="modal-footer px-0 pb-0">
+                                        <button type="button" class="btn btn-secondary" id="editCostCancel">Cancel</button>
+                                        <button type="submit" class="btn btn-primary" id="editCostSubmit">Save Changes</button>
                                     </div>
                                 </form>
                             </div>
@@ -136,9 +140,10 @@
                                 <tr>
                                     <th>Model Name</th>
                                     <th>Provider</th>
-                                    <th>Prompt Cost (1K tokens)</th>
-                                    <th>Completion Cost (1K tokens)</th>
+                                    <th>Prompt Cost (1M tokens)</th>
+                                    <th>Completion Cost (1M tokens)</th>
                                     <th>Enabled</th>
+                                    <th></th>
                                 </tr>
                             </thead>
                             <tbody id="modelsTableBody"></tbody>
@@ -173,8 +178,9 @@
                     const formData = new FormData(form);
                     const data = Object.fromEntries(formData.entries());
                     
-                    data.cost_per_1k_prompt_tokens = parseFloat(data.cost_per_1k_prompt_tokens) || 0;
-                    data.cost_per_1k_completion_tokens = parseFloat(data.cost_per_1k_completion_tokens) || 0;
+                    // User enters $/1M tokens; store as $/1K tokens (divide by 1000)
+                    data.cost_per_1k_prompt_tokens = (parseFloat(data.cost_per_1k_prompt_tokens) || 0) / 1000;
+                    data.cost_per_1k_completion_tokens = (parseFloat(data.cost_per_1k_completion_tokens) || 0) / 1000;
 
                     try {
                         const submitBtn = form.querySelector('button[type="submit"]');
@@ -202,13 +208,23 @@
                     <tr style="${m.is_enabled ? '' : 'opacity: 0.6;'}" data-model-id="${m.id}">
                         <td class="font-medium mono text-sm">${m.display_name}</td>
                         <td style="text-transform: capitalize;" class="text-sm">${m.provider}</td>
-                        <td class="text-sm">$${parseFloat(m.cost_per_1k_prompt_tokens).toFixed(4)}</td>
-                        <td class="text-sm">$${parseFloat(m.cost_per_1k_completion_tokens).toFixed(4)}</td>
+                        <td class="text-sm" data-field="prompt-cost">$${(parseFloat(m.cost_per_1k_prompt_tokens) * 1000).toFixed(4)}</td>
+                        <td class="text-sm" data-field="completion-cost">$${(parseFloat(m.cost_per_1k_completion_tokens) * 1000).toFixed(4)}</td>
                         <td>
                             <label class="toggle-switch">
                                 <input type="checkbox" data-model-id="${m.id}" ${m.is_enabled ? 'checked' : ''}>
                                 <span class="slider"></span>
                             </label>
+                        </td>
+                        <td>
+                            <button class="btn btn-secondary btn-sm edit-cost-btn"
+                                data-model-id="${m.id}"
+                                data-display-name="${m.display_name}"
+                                data-prompt="${m.cost_per_1k_prompt_tokens}"
+                                data-completion="${m.cost_per_1k_completion_tokens}"
+                                style="padding: 4px 10px; font-size: 12px;">
+                                Edit Cost
+                            </button>
                         </td>
                     </tr>
                 `).join('');
@@ -219,6 +235,61 @@
                     if (!toggle) return;
                     await toggleModel(toggle.dataset.modelId, toggle.checked, toggle);
                 });
+
+                // Edit cost modal wiring
+                const editModal = document.getElementById('editCostModal');
+                const editForm = document.getElementById('editCostForm');
+                const closeEditModal = () => { editModal.classList.remove('active'); editForm.reset(); };
+
+                document.getElementById('editCostModalClose').onclick = closeEditModal;
+                document.getElementById('editCostCancel').onclick = closeEditModal;
+                window.addEventListener('click', (e) => { if (e.target === editModal) closeEditModal(); });
+
+                tbody.addEventListener('click', (e) => {
+                    const btn = e.target.closest('.edit-cost-btn');
+                    if (!btn) return;
+                    document.getElementById('editModelId').value = btn.dataset.modelId;
+                    document.getElementById('editModelName').textContent = btn.dataset.displayName;
+                    // Convert stored $/1K to $/1M for display
+                    document.getElementById('editPromptCost').value = (parseFloat(btn.dataset.prompt) * 1000).toFixed(4);
+                    document.getElementById('editCompletionCost').value = (parseFloat(btn.dataset.completion) * 1000).toFixed(4);
+                    editModal.classList.add('active');
+                });
+
+                editForm.onsubmit = async (e) => {
+                    e.preventDefault();
+                    const modelId = document.getElementById('editModelId').value;
+                    // User entered $/1M tokens; convert to $/1K for storage
+                    const promptPerM = parseFloat(document.getElementById('editPromptCost').value) || 0;
+                    const completionPerM = parseFloat(document.getElementById('editCompletionCost').value) || 0;
+                    const promptCost = promptPerM / 1000;
+                    const completionCost = completionPerM / 1000;
+                    const submitBtn = document.getElementById('editCostSubmit');
+                    submitBtn.disabled = true;
+                    submitBtn.textContent = 'Saving...';
+                    try {
+                        await api.patch(`/models/${modelId}`, {
+                            cost_per_1k_prompt_tokens: promptCost,
+                            cost_per_1k_completion_tokens: completionCost
+                        });
+                        // Update table cells in-place (display in $/1M)
+                        const row = tbody.querySelector(`tr[data-model-id="${modelId}"]`);
+                        if (row) {
+                            row.querySelector('[data-field="prompt-cost"]').textContent = `$${promptPerM.toFixed(4)}`;
+                            row.querySelector('[data-field="completion-cost"]').textContent = `$${completionPerM.toFixed(4)}`;
+                            // Update button data attrs (store $/1K for next modal open)
+                            const editBtn = row.querySelector('.edit-cost-btn');
+                            editBtn.dataset.prompt = promptCost;
+                            editBtn.dataset.completion = completionCost;
+                        }
+                        closeEditModal();
+                    } catch (err) {
+                        alert(err.message || 'Failed to update costs');
+                    } finally {
+                        submitBtn.disabled = false;
+                        submitBtn.textContent = 'Save Changes';
+                    }
+                };
 
             } catch (error) {
                 console.error('Models load error:', error);
