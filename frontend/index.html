@@ -1,107 +1,15 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>KeyForge - Login</title>
-    <!-- Google Fonts -->
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=DM+Sans:wght@300;400;500;600&family=Fira+Code:wght@400;500&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="css/app.css">
-</head>
-<body>
-    <div class="auth-wrapper">
-        <div class="auth-card">
-            <div class="auth-logo">
-                <div class="auth-logo-icon">
-                    <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                        <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"></path>
-                    </svg>
-                </div>
-                KeyForge
-            </div>
-            
-            <div class="text-center mb-6">
-                <h1 class="text-lg font-bold mb-2">Welcome Back</h1>
-                <p class="text-secondary text-sm">Sign in to manage your LLM gateway.</p>
-            </div>
-
-            <form id="loginForm" method="post" action="#" onsubmit="return false;">
-                <div class="form-group">
-                    <label for="email">Email Address</label>
-                    <input type="email" id="email" name="email" placeholder="admin@example.com" required autocomplete="email">
-                </div>
-                
-                <div class="form-group">
-                    <label for="password">Password</label>
-                    <input type="password" id="password" name="password" placeholder="••••••••" required autocomplete="current-password">
-                </div>
-                
-                <button type="submit" class="btn btn-primary" style="width: 100%; margin-top: 1rem;">
-                    Sign In
-                </button>
-            </form>
-
-            <div id="loginError" class="mt-4 text-center text-danger text-sm" style="display: none;">
-                Invalid email or password.
-            </div>
-            
-            <div class="mt-8 text-center text-sm text-secondary">
-                <p>Don't have an account? <a href="signup.html" class="text-primary font-medium hover-underline">Complete Setup</a></p>
-            </div>
-        </div>
-    </div>
-
-    <!-- Load mock API & Auth scripts -->
-    <script type="module" src="js/api.js"></script>
-    <script type="module" src="js/auth.js"></script>
-    
-    <script type="module">
-        import { api } from './js/api.js';
-
-        // Bootcheck: If setup isn't complete, redirect to signup
-        async function bootCheck() {
-            try {
-                const res = await api.get('/auth/setup-status');
-                if (!res.setup_completed) {
-                    window.location.assign('signup.html');
-                }
-            } catch (e) {
-                console.error("Bootcheck failed:", e);
-                // On error, stay on page (don't redirect)
-            }
-        }
-
-        bootCheck();
-        
-        const form = document.getElementById('loginForm');
-        form.addEventListener('submit', async (e) => {
-            e.preventDefault();
-            const btn = form.querySelector('button');
-            const errorDiv = document.getElementById('loginError');
-            
-            btn.textContent = 'Signing in...';
-            btn.disabled = true;
-            errorDiv.style.display = 'none';
-            
-            try {
-                const formData = new FormData(form);
-                const data = Object.fromEntries(formData.entries());
-                
-                const res = await api.post('/auth/login', data);
-                if (res.access_token) {
-                    localStorage.setItem('kf_token', res.access_token);
-                    localStorage.setItem('kf_user', JSON.stringify(res.user));
-                    window.location.assign('dashboard.html');
-                }
-            } catch (error) {
-                errorDiv.textContent = error.message || 'Login failed';
-                errorDiv.style.display = 'block';
-                btn.textContent = 'Sign In';
-                btn.disabled = false;
-            }
-        });
-    </script>
-</body>
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="KeyForge AI — unified LLM gateway. Manage providers, issue virtual keys, and track usage." />
+    <meta name="theme-color" content="#0a0a0b" />
+    <title>KeyForge — LLM Gateway</title>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
 </html>

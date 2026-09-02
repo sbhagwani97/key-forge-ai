@@ -30,6 +30,10 @@ backend/keyforge.db
 .env
 backend/.env
 
+# Node / frontend build
+node_modules/
+frontend/dist/
+
 # Local development
 .backend.pid
 .frontend.pid

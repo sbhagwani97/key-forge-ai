@@ -1,0 +1,45 @@
+name: keyforge
+
+services:
+  backend:
+    build: ./backend
+    container_name: keyforge-backend
+    restart: unless-stopped
+    ports:
+      - "5001:5001"
+    environment:
+      # SQLite persisted in a named volume
+      DATABASE_URL: sqlite+aiosqlite:////app/data/keyforge.db
+      JWT_SECRET: ${JWT_SECRET:-change_me_with_random_hex_32_bytes}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-change_me_with_fernet_key}
+      KEYFORGE_MODE: ${KEYFORGE_MODE:-org}
+      KEYFORGE_INSTANCE_NAME: ${KEYFORGE_INSTANCE_NAME:-KeyForge Local}
+    volumes:
+      - keyforge-data:/app/data
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen("http://localhost:5001/health", timeout=5)
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15s
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        # Browser-facing URL of the backend. Change when deploying beyond localhost.
+        VITE_API_URL: ${VITE_API_URL:-http://localhost:5001}
+    container_name: keyforge-frontend
+    restart: unless-stopped
+    ports:
+      - "4400:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  keyforge-data:

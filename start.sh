@@ -20,9 +20,9 @@ echo "  Backend PID: $BACKEND_PID"
 
 # Start frontend
 echo ""
-echo "Starting frontend on http://localhost:3000 ..."
+echo "Starting frontend on http://localhost:4400 ..."
 cd "$SCRIPT_DIR/frontend"
-python -m http.server 3000 &
+npm run dev -- --port 4400 &
 FRONTEND_PID=$!
 echo "  Frontend PID: $FRONTEND_PID"
 
@@ -32,7 +32,7 @@ echo "$FRONTEND_PID" > "$SCRIPT_DIR/.frontend.pid"
 
 echo ""
 echo "Both servers running."
-echo "  Frontend: http://localhost:3000"
+echo "  Frontend: http://localhost:4400"
 echo "  Backend:  http://localhost:8000"
 echo "  API Docs: http://localhost:8000/docs"
 echo ""

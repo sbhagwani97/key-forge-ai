@@ -36,7 +36,7 @@ Write-Host ""
 Write-Host "Starting frontend on http://localhost:4400 ..." -ForegroundColor Green
 $FrontendStartInfo = New-Object System.Diagnostics.ProcessStartInfo
 $FrontendStartInfo.FileName = "powershell.exe"
-$FrontendStartInfo.Arguments = "-NoExit -Command `"cd '$ScriptDir\frontend'; python -m http.server 4400`""
+$FrontendStartInfo.Arguments = "-NoExit -Command `"cd '$ScriptDir\frontend'; npm run dev -- --port 4400`""
 $FrontendProcess = [System.Diagnostics.Process]::Start($FrontendStartInfo)
 $FrontendPID = $FrontendProcess.Id
 Write-Host "  Frontend PID: $FrontendPID"
