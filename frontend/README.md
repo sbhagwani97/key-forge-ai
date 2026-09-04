@@ -1,32 +1,33 @@
-# React + TypeScript + Vite
+# KeyForge Frontend
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+React 19 + TypeScript + Vite + Tailwind CSS v4 + shadcn/ui dashboard for the KeyForge LLM gateway.
 
-Currently, two official plugins are available:
+## Development
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `oxlint-tsgolint` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```bash
+npm install
+npm run dev -- --port 4400
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+The dev server runs on http://localhost:4400 and calls the backend at `http://localhost:5001` (override with `VITE_API_URL`).
+
+## Build
+
+```bash
+npm run build   # type-checks with tsc, outputs to dist/
+npm run preview # serve the production build locally
+```
+
+## Structure
+
+- `src/pages/` — one component per route (login, signup, dashboard, keys, providers, models, teams, logs, clients, settings)
+- `src/components/AppShell.tsx` — sidebar layout used by all authenticated pages
+- `src/components/ui/` — shadcn/ui components (managed via `npx shadcn add`)
+- `src/lib/api.ts` — fetch client, auth token storage, 401 handling
+- `src/types.ts` — API payload types
+
+## Deployment
+
+Built as part of `docker compose up --build` from the repo root: the Dockerfile
+compiles the app and serves `dist/` from nginx with an SPA fallback so React
+Router deep links (e.g. `/dashboard`) resolve on refresh.
